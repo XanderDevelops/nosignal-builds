@@ -1,0 +1,83 @@
+# Builds one No Signal Studio game for Android and uploads it to Google Play (internal testing track by default).
+# The game code lives in a private repo; this public repo only holds the script.
+# Google wants the very first upload of a new app done by hand in Play Console; after that, use this.
+#
+# Secrets:
+#   GAMES_TOKEN            fine-grained GitHub token, read-only "Contents" on the game repos
+#   PLAY_SERVICE_ACCOUNT   the Google Play service account JSON
+#   UPLOAD_KEYSTORE_B64    the upload keystore (.jks), base64
+#   UPLOAD_KEYSTORE_PASS   its password (store and key use the same one)
+name: Android build
+
+on:
+  workflow_dispatch:
+    inputs:
+      game:
+        description: Game repo name (XanderDevelops/<game>)
+        required: true
+      package:
+        description: Package name (com.nosignalstudio.<game>)
+        required: true
+      ref:
+        description: Branch or tag
+        default: main
+      track:
+        description: Play track (internal, alpha, beta, production)
+        default: internal
+      version:
+        description: Version name shown in the store (empty keeps the project's)
+        default: ''
+
+concurrency: android-${{ inputs.game }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Get the game (private repo)
+        uses: actions/checkout@v4
+        with:
+          repository: XanderDevelops/${{ inputs.game }}
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.GAMES_TOKEN }}
+          path: game
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Build the web game and sync it into the Android project
+        working-directory: game/mobile
+        run: |
+          npm ci --prefix .. --no-audit --no-fund
+          npm ci --no-audit --no-fund
+          npm run build
+          npx cap sync android
+
+      - name: Signed release bundle
+        working-directory: game/mobile/android
+        env:
+          KS_B64: ${{ secrets.UPLOAD_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.UPLOAD_KEYSTORE_PASS }}
+        run: |
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          CODE=$(( ${{ github.run_number }} + 100 ))
+          VER="${{ inputs.version }}"
+          ./gradlew -q bundleRelease \
+            -PnssVersionCode=$CODE ${VER:+-PnssVersionName=$VER} \
+            -PnssKeystore="$RUNNER_TEMP/upload.jks" -PnssKeystorePass="$KS_PASS"
+          rm -f "$RUNNER_TEMP/upload.jks"
+
+      - name: Upload to Google Play
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT }}
+          packageName: ${{ inputs.package }}
+          releaseFiles: game/mobile/android/app/build/outputs/bundle/release/app-release.aab
+          track: ${{ inputs.track }}
+          status: ${{ inputs.track == 'internal' && 'completed' || 'draft' }}

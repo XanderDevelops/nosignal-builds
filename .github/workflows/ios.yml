@@ -1,0 +1,107 @@
+# Builds one No Signal Studio game for iOS on a GitHub Mac and sends it to App Store Connect (TestFlight).
+# The game code lives in a private repo; this public repo only holds the script, so the Mac minutes are free.
+# Run it from the Actions tab (or `gh workflow run ios.yml -f game=back-to-the-flock`).
+#
+# Secrets (Settings > Secrets and variables > Actions):
+#   GAMES_TOKEN        fine-grained GitHub token, read-only "Contents" on the game repos
+#   ASC_KEY_ID         App Store Connect API key id
+#   ASC_ISSUER_ID      App Store Connect issuer id
+#   ASC_KEY_P8         the .p8 key file contents
+#   APPLE_TEAM_ID      Apple developer team id
+name: iOS build
+
+on:
+  workflow_dispatch:
+    inputs:
+      game:
+        description: Game repo name (XanderDevelops/<game>)
+        required: true
+      ref:
+        description: Branch or tag
+        default: main
+      version:
+        description: Version shown in the store (leave empty to keep the one in the project)
+        default: ''
+
+concurrency: ios-${{ inputs.game }}
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Get the game (private repo)
+        uses: actions/checkout@v4
+        with:
+          repository: XanderDevelops/${{ inputs.game }}
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.GAMES_TOKEN }}
+          path: game
+
+      - name: Use the newest Xcode on the runner
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)" && xcodebuild -version
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build the web game and sync it into the iOS project
+        working-directory: game/mobile
+        run: |
+          npm ci --prefix .. --no-audit --no-fund
+          npm ci --no-audit --no-fund
+          npm run build
+          npx cap sync ios
+
+      - name: Write the App Store Connect key
+        env:
+          P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          mkdir -p ~/private_keys
+          printf '%s' "$P8" > ~/private_keys/AuthKey.p8
+
+      - name: Set build number (and version)
+        working-directory: game/mobile/ios/App
+        run: |
+          BUILD=$(( ${{ github.run_number }} + 100 ))
+          sed -i '' -E "s/CURRENT_PROJECT_VERSION = [0-9]+;/CURRENT_PROJECT_VERSION = $BUILD;/g" App.xcodeproj/project.pbxproj
+          if [ -n "${{ inputs.version }}" ]; then
+            sed -i '' -E "s/MARKETING_VERSION = [0-9.]+;/MARKETING_VERSION = ${{ inputs.version }};/g" App.xcodeproj/project.pbxproj
+          fi
+          echo "Build number $BUILD"
+
+      - name: Archive (Apple signs it automatically with the API key)
+        working-directory: game/mobile/ios/App
+        run: |
+          xcodebuild -quiet -project App.xcodeproj -scheme App -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath ~/private_keys/AuthKey.p8 \
+            -authenticationKeyID "${{ secrets.ASC_KEY_ID }}" \
+            -authenticationKeyIssuerID "${{ secrets.ASC_ISSUER_ID }}" \
+            DEVELOPMENT_TEAM="${{ secrets.APPLE_TEAM_ID }}" CODE_SIGN_STYLE=Automatic \
+            archive
+
+      - name: Upload to App Store Connect
+        run: |
+          cat > "$RUNNER_TEMP/export.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>${{ secrets.APPLE_TEAM_ID }}</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          EOF
+          xcodebuild -quiet -exportArchive -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$RUNNER_TEMP/out" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath ~/private_keys/AuthKey.p8 \
+            -authenticationKeyID "${{ secrets.ASC_KEY_ID }}" \
+            -authenticationKeyIssuerID "${{ secrets.ASC_ISSUER_ID }}"
+
+      - name: Clean up the key
+        if: always()
+        run: rm -rf ~/private_keys
