@@ -31,7 +31,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Get the game (private repo)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: XanderDevelops/${{ inputs.game }}
           ref: ${{ inputs.ref }}
@@ -41,9 +41,9 @@ jobs:
       - name: Use the newest Xcode on the runner
         run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)" && xcodebuild -version
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 24
 
       - name: Build the web game and sync it into the iOS project
         working-directory: game/mobile

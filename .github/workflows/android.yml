@@ -36,16 +36,16 @@ jobs:
     timeout-minutes: 40
     steps:
       - name: Get the game (private repo)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: XanderDevelops/${{ inputs.game }}
           ref: ${{ inputs.ref }}
           token: ${{ secrets.GAMES_TOKEN }}
           path: game
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 24
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
